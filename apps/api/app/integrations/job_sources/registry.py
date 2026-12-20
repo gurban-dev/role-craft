@@ -20,8 +20,15 @@ _SOURCES: dict[str, JobSource] = {
     ChatGPTGoogleJobsSource.name: ChatGPTGoogleJobsSource(),
 }
 
-# Resume-focused job discovery uses LinkedIn listings only.
-RESUME_MATCH_SOURCES = ["linkedin_apify"]
+# Blend LinkedIn with broad, public feeds and web discovery. Each candidate is
+# deduplicated and verified by the same profile-fit and eligibility pipeline.
+RESUME_MATCH_SOURCES = [
+    "linkedin_apify",
+    "arbeitnow",
+    "remotive",
+    "chatgpt_google",
+    "google_jobs",
+]
 EEA_DISCOVERY_SOURCES = RESUME_MATCH_SOURCES
 
 

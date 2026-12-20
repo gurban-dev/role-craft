@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote_plus
 from uuid import UUID
 
 import httpx
@@ -16,6 +17,7 @@ from app.core.exceptions import NotFoundError
 from app.core.logging import get_logger
 from app.models import Contact, Job, User
 from app.models.enums import ContactType
+from app.services.eea_filters import title_looks_senior
 
 logger = get_logger(__name__)
 
@@ -60,9 +62,22 @@ class NetworkingService:
 
     async def research_job_link(self, user: User, job_link: str) -> dict[str, Any]:
         job = await self._resolve_job(user, job_link)
+        return await self._research_job(user, job)
+
+    async def research_job_id(self, user: User, job_id: UUID) -> dict[str, Any]:
+        job = await self.db.get(Job, job_id)
+        if not job:
+            raise NotFoundError("Job not found")
+        return await self._research_job(user, job)
+
+    async def _research_job(self, user: User, job: Job) -> dict[str, Any]:
         analysis = self._analyze_job(job)
         prospects = await self._find_prospects(job, analysis)
-        prospects = [p for p in prospects if p.currently_employed and p.relevance_score >= self.settings.min_relevance_score_10]
+        prospects = [
+            p
+            for p in prospects
+            if p.currently_employed and p.relevance_score >= self.settings.min_relevance_score_10
+        ]
         prospects = self._prioritize(prospects, analysis)
         saved = await self._persist_prospects(user, job, prospects)
 
@@ -105,11 +120,37 @@ class NetworkingService:
             }
             for i, p in enumerate(self._outreach_priority(prospects), start=1)
         ]
+        recommended = {}
+        for persona, key, search_terms in (
+            ("Hiring Manager", "hiring_manager", "engineering manager OR engineering lead"),
+            ("Recruiter", "technical_recruiter", "technical recruiter OR engineering recruiter"),
+            ("Peer", "engineering_peer", "junior OR mid-level software engineer"),
+        ):
+            match = next((p for p in by_persona.get(persona, []) if p.linkedin_url), None)
+            recommended[key] = (
+                {
+                    "name": match.name,
+                    "title": match.title,
+                    "linkedin_url": match.linkedin_url,
+                    "relevance_score": round(match.relevance_score / 10, 2),
+                    "evidence": match.evidence,
+                    "why_selected": self._why_reach_out(match, analysis),
+                }
+                if match
+                else {
+                    "search_url": (
+                        "https://www.linkedin.com/search/results/people/?keywords="
+                        + quote_plus(f'{search_terms} "{job.company}"')
+                    ),
+                    "search_terms": f'{search_terms} "{job.company}"',
+                }
+            )
         return {
             "job_id": str(job.id),
             "job_analysis": analysis,
             "contacts": table_rows,
             "priority": priority,
+            "recommended_contacts": recommended,
             "saved_contact_ids": [str(c.id) for c in saved],
         }
 
@@ -263,6 +304,9 @@ class NetworkingService:
                 "source": item.get("source") or "apify",
                 "current_company": company_now,
                 "location": item.get("location"),
+                "headline": item.get("headline"),
+                "current_role": title,
+                "current_employment_confirmed": True,
             },
             currently_employed=True,
         )
@@ -272,9 +316,7 @@ class NetworkingService:
     ) -> bool:
         if not company_now:
             # Explicit current flag from scraper
-            if item.get("isCurrent") is True or item.get("currentlyWorksHere") is True:
-                return True
-            return False
+            return item.get("isCurrent") is True or item.get("currentlyWorksHere") is True
         a = re.sub(r"[^a-z0-9]", "", str(company_now).lower())
         b = re.sub(r"[^a-z0-9]", "", target.lower())
         if not a or not b:
@@ -289,7 +331,7 @@ class NetworkingService:
             return "Recruiter"
         if HM_TITLE_RE.search(blob):
             return "Hiring Manager"
-        if PEER_TITLE_RE.search(blob):
+        if PEER_TITLE_RE.search(blob) and not title_looks_senior(title):
             return "Peer"
         return None
 
@@ -355,9 +397,14 @@ class NetworkingService:
 
     def _why_reach_out(self, p: Prospect, analysis: dict[str, Any]) -> str:
         if p.persona == "Hiring Manager":
-            return "Likely owns hiring for this eng role"
+            return (
+                "Engineering leadership role at the hiring company; confirm team ownership "
+                "before outreach"
+            )
         if p.persona == "Recruiter":
-            return "Internal technical recruiting for this opening"
+            return (
+                "Internal recruiting role at the hiring company; confirm engineering hiring scope"
+            )
         return "Peer on similar stack/team — relationship first"
 
     async def _persist_prospects(

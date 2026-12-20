@@ -62,6 +62,7 @@ async def eea_search(
         posted_within_hours=data.posted_within_hours,
         include_non_senior=data.include_non_senior,
         include_senior=data.include_senior,
+        entry_level_only=data.entry_level_only,
         region_work_arrangements=data.region_work_arrangements,
     )
     return [EEAJobRow.model_validate(r) for r in rows]

@@ -46,7 +46,9 @@ class ArbeitnowSource:
                     location=item.get("location"),
                     remote_status="remote" if item.get("remote") else "onsite",
                     source_url=item.get("url"),
-                    official_application_url=item.get("url"),
+                    official_application_url=(
+                        item.get("application_url") or item.get("apply_url") or item.get("url")
+                    ),
                     technologies=list(item.get("tags") or []),
                     raw_payload=item if isinstance(item, dict) else {},
                 )

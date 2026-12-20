@@ -20,13 +20,19 @@ import type {
 } from "./types";
 
 export type RecentJobMatch = {
+  job_id?: string;
   rank: number;
   role: string;
   company: string;
   posted: string;
   source: string;
   fit_score: number;
+  skill_match?: number | null;
+  experience_match?: number | null;
+  fit_strengths?: string[];
+  fit_gaps?: string[];
   apply_link: string;
+  job_link?: string | null;
   location?: string | null;
   applicant_count?: number | null;
 };
@@ -43,13 +49,30 @@ export const endpoints = {
     apiPost<RecentJobMatch[]>("/api/jobs/eea-search", {
       query: "software engineer",
       limit: 10,
-      sources: ["linkedin_apify"],
       regions,
       posted_within_hours: postedWithinHours,
       include_non_senior: includeNonSenior,
       include_senior: includeSenior,
+      entry_level_only: !includeSenior,
       region_work_arrangements: regionWorkArrangements,
     }),
+  researchJobNetwork: (jobId: string) =>
+    apiPost<{
+      recommended_contacts: Record<
+        string,
+        | {
+            name?: string;
+            title?: string;
+            linkedin_url?: string;
+            relevance_score?: number;
+            why_selected?: string;
+            evidence?: Record<string, unknown>;
+            search_url?: string;
+            search_terms?: string;
+          }
+        | null
+      >;
+    }>("/api/contacts/networking", { job_id: jobId }),
   jobs: (query = "") =>
     apiGet<Paginated<Job> | Job[]>(`/api/jobs${query ? `?${query}` : ""}`),
   job: (id: string) => apiGet<Job & { match?: unknown }>(`/api/jobs/${id}`),

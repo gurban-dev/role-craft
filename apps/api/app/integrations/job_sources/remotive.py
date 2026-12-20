@@ -40,7 +40,9 @@ class RemotiveSource:
                     location=item.get("candidate_required_location") or "Remote",
                     remote_status="remote",
                     source_url=item.get("url"),
-                    official_application_url=item.get("url"),
+                    official_application_url=(
+                        item.get("application_url") or item.get("apply_url") or item.get("url")
+                    ),
                     technologies=list(tags) if isinstance(tags, list) else [],
                     requirements=[category] if category else [],
                     salary_currency="USD",

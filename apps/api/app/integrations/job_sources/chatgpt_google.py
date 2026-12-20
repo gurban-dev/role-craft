@@ -40,7 +40,13 @@ class ChatGPTGoogleJobsSource:
         )
         include_non_senior = criteria.extras.get("include_non_senior")
         include_senior = criteria.extras.get("include_senior")
-        if include_non_senior is True and include_senior is True:
+        entry_level_only = criteria.extras.get("entry_level_only") is True
+        if entry_level_only:
+            seniority_instruction = (
+                "Only include clearly verified junior, entry-level, graduate, or early-career "
+                "roles, or roles requiring at most 3 years of experience. Exclude unclear roles."
+            )
+        elif include_non_senior is True and include_senior is True:
             seniority_instruction = "Include both senior and non-senior roles, plus unclear roles."
         elif include_non_senior is True:
             seniority_instruction = "Prefer non-senior roles, but include unclear seniority."

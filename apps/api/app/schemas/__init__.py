@@ -165,6 +165,7 @@ class EEAJobSearchRequest(BaseModel):
     # Optional for older clients; the dashboard sends both checkbox values.
     include_non_senior: bool | None = None
     include_senior: bool | None = None
+    entry_level_only: bool = True
     region_work_arrangements: dict[JobRegion, list[JobWorkArrangement]] | None = None
 
     @model_validator(mode="after")
@@ -177,19 +178,32 @@ class EEAJobSearchRequest(BaseModel):
 
 
 class EEAJobRow(BaseModel):
+    job_id: UUID
     rank: int
     role: str
     company: str
     posted: str
     source: str
     fit_score: float
+    skill_match: float | None = None
+    experience_match: float | None = None
+    fit_strengths: list[str] = Field(default_factory=list)
+    fit_gaps: list[str] = Field(default_factory=list)
     apply_link: str
+    job_link: str | None = None
     location: str | None = None
     applicant_count: int | None = None
 
 
 class NetworkingRequest(BaseModel):
-    job_link: str
+    job_link: str | None = None
+    job_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def require_job_reference(self) -> NetworkingRequest:
+        if self.job_id is None and not self.job_link:
+            raise ValueError("Provide a job id or job link")
+        return self
 
 
 class ResumeExtractRequest(BaseModel):

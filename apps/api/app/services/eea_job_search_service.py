@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import UTC, datetime
 
@@ -59,6 +60,7 @@ class EEAJobSearchService:
         posted_within_hours: int | None = None,
         include_non_senior: bool | None = None,
         include_senior: bool | None = None,
+        entry_level_only: bool = True,
         region_work_arrangements: dict[str, list[str]] | None = None,
     ) -> list[dict]:
         """Run phases 1–20 of the EEA workflow; return top qualifying rows (≤10)."""
@@ -82,9 +84,8 @@ class EEAJobSearchService:
             ]
             if not selected_regions:
                 return []
-        linkedin_query = " ".join([query, *skills[:3]]).strip()
         criteria = JobSearchCriteria(
-            query=linkedin_query,
+            query=query,
             location=None,
             remote_only=False,
             limit=max(limit * 5, 40),
@@ -95,17 +96,22 @@ class EEAJobSearchService:
                 "profile_skills": skills,
                 "include_non_senior": include_non_senior,
                 "include_senior": include_senior,
+                "entry_level_only": entry_level_only,
                 "region_work_arrangements": selected_work_arrangements,
             },
         )
         source_names = sources or RESUME_MATCH_SOURCES
-        discovered: list[DiscoveredJob] = []
-        for name in source_names:
+
+        async def search_source(name: str) -> list[DiscoveredJob]:
             try:
                 source = get_job_source(name)
-                discovered.extend(await source.search(criteria))
+                return await source.search(criteria)
             except Exception as exc:
                 logger.warning("eea_source_failed", source=name, error=str(exc))
+                return []
+
+        source_results = await asyncio.gather(*(search_source(name) for name in source_names))
+        discovered = [job for source_jobs in source_results for job in source_jobs]
 
         discovered = dedupe_discovered(discovered)
         scoring = await self.job_service._scoring_for_user(user.id)
@@ -122,6 +128,7 @@ class EEAJobSearchService:
                 regions=selected_regions,
                 include_non_senior=include_non_senior,
                 include_senior=include_senior,
+                entry_level_only=entry_level_only,
                 region_work_arrangements=selected_work_arrangements,
             )
             if not ok:
@@ -129,13 +136,22 @@ class EEAJobSearchService:
                 continue
 
             job = await self._persist_discovered(item, meta, evidence_dump=evidence.__dict__)
+            item.raw_payload = {**(item.raw_payload or {}), "rolecraft_job_id": str(job.id)}
             self.job_service.scoring = scoring
             match = await self.job_service._upsert_match(job, profile)
-            await self.job_service._ensure_application(user, job, profile, match)
-
+            item.raw_payload = {
+                **(item.raw_payload or {}),
+                "rolecraft_match": {
+                    "skill_match": float(match.skill_match or 0),
+                    "experience_match": float(match.experience_match or 0),
+                    "strengths": [str(v) for v in (match.strengths or [])],
+                    "gaps": [str(v) for v in (match.weaknesses or [])],
+                },
+            }
             if (job.fit_score_10 or 0) < min_fit:
                 rejection_counts["fit_score_below_threshold"] += 1
                 continue
+            await self.job_service._ensure_application(user, job, profile, match)
             qualified.append(
                 QualifiedJob(
                     job=item,
@@ -154,15 +170,22 @@ class EEAJobSearchService:
         for idx, q in enumerate(ranked, start=1):
             posted = q.job.posted_at.isoformat() if q.job.posted_at else ""
             apply = q.job.official_application_url or q.job.source_url or ""
+            fit_evidence = q.job.raw_payload.get("rolecraft_match") or {}
             rows.append(
                 {
+                    "job_id": str(q.job.raw_payload["rolecraft_job_id"]),
                     "rank": idx,
                     "role": q.job.title,
                     "company": q.job.company,
                     "posted": posted,
                     "source": _source_label(q.job.source),
                     "fit_score": q.fit_score_10,
+                    "skill_match": fit_evidence.get("skill_match"),
+                    "experience_match": fit_evidence.get("experience_match"),
+                    "fit_strengths": fit_evidence.get("strengths", []),
+                    "fit_gaps": fit_evidence.get("gaps", []),
                     "apply_link": apply,
+                    "job_link": q.job.source_url,
                     "location": q.job.location,
                     "applicant_count": q.job.applicant_count,
                 }

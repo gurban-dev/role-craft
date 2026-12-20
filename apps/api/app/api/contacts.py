@@ -44,8 +44,11 @@ async def discover_contact(
 
 @router.post("/networking")
 async def networking_research(data: NetworkingRequest, user: CurrentUser, db: DbSession) -> dict:
-    """Job-link networking mode: recruiter / hiring manager / peer tables."""
+    """Find LinkedIn recruiter, hiring-manager, and peer candidates for a job."""
     RateLimitService().check_research(str(user.id))
+    if data.job_id:
+        return await NetworkingService(db).research_job_id(user, data.job_id)
+    assert data.job_link
     return await NetworkingService(db).research_job_link(user, data.job_link)
 
 

@@ -418,6 +418,35 @@ def classify_job_seniority(item: Any) -> str:
     return "senior" if senior else "non_senior"
 
 
+def is_verified_entry_level(item: Any) -> bool:
+    """Require affirmative junior/graduate evidence or an explicit 0–3 year bar."""
+    title = str(item.title or "")
+    description = " ".join(
+        [str(item.description or ""), *(str(v) for v in (item.requirements or []))]
+    )
+    raw = item.raw_payload or {}
+    label = str(
+        item.seniority_label
+        or raw.get("seniorityLevel")
+        or raw.get("seniority_label")
+        or raw.get("experienceLevel")
+        or raw.get("seniority")
+        or ""
+    )
+    text = f"{title} {description} {label}".lower()
+    if title_looks_senior(title, description):
+        return False
+    if re.search(r"\b(?:mid[ -]level|mid[ -]senior)\b", label.lower()):
+        return False
+    if re.search(
+        r"\b(?:junior|entry[ -]level|graduate|new[ -]grad|early[ -]career|intern)\b",
+        text,
+    ):
+        return True
+    years = _required_experience_years(text)
+    return bool(years and years[1] <= 3)
+
+
 def _required_experience_years(text: str) -> tuple[int, int] | None:
     ranges = re.findall(
         r"\b(\d+)\s*(?:-|to)\s*(\d+)\s*\+?\s*years?\b", text.lower()
@@ -572,6 +601,10 @@ AGGREGATOR_HOSTS = (
     "ziprecruiter.",
     "google.com",
     "monster.com",
+    "remotive.com",
+    "arbeitnow.com",
+    "remoteok.com",
+    "himalayas.app",
 )
 
 ENGLISH_POSITIVE = [
@@ -709,7 +742,7 @@ def posted_within_hours(
 
 
 def applicant_count_ok(count: int | None, *, linkedin_source: bool) -> bool:
-    """Require a verified count below 100, regardless of the source."""
+    """Enforce LinkedIn's applicant cutoff when available; other feeds lack counts."""
     if count is None:
         return False
     return count < 100

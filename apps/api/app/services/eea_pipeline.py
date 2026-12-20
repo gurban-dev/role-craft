@@ -14,6 +14,7 @@ from app.services.eea_filters import (
     company_website_apply_url,
     detect_country_code,
     english_required_or_implied,
+    is_verified_entry_level,
     match_region,
     matches_region_work_arrangements,
     normalize_regions,
@@ -59,6 +60,7 @@ def validate_hard_requirements(
     regions: list[str] | None = None,
     include_non_senior: bool | None = None,
     include_senior: bool | None = None,
+    entry_level_only: bool = False,
     region_work_arrangements: dict[str, list[str]] | None = None,
 ) -> tuple[bool, FilterEvidence, dict[str, Any]]:
     """Return (ok, evidence, enriched metadata). Never invent missing hard facts."""
@@ -116,7 +118,12 @@ def validate_hard_requirements(
         evidence.seniority = "non_eng"
     else:
         classification = classify_job_seniority(item)
-        if include_non_senior is not None or include_senior is not None:
+        if entry_level_only:
+            verified_entry_level = is_verified_entry_level(item)
+            evidence.seniority = "entry_level_verified" if verified_entry_level else classification
+            if not verified_entry_level:
+                evidence.reasons_rejected.append("entry_level_not_verified")
+        elif include_non_senior is not None or include_senior is not None:
             if classification == "unknown":
                 evidence.seniority = "unknown_included"
             elif include_non_senior is True or include_senior is True:
@@ -142,15 +149,19 @@ def validate_hard_requirements(
         evidence.reasons_rejected.append("visa_sponsorship_blocked")
 
     linkedin = _is_linkedin(item.source)
-    if not posted_within_hours(item.posted_at, hours=hours, now=now):
-        evidence.reasons_rejected.append("recency_unverified_or_stale")
-        evidence.posting_date = (
-            f"unavailable_or_stale:{item.posted_at.isoformat() if item.posted_at else None}"
-        )
+    if item.posted_at is not None and not posted_within_hours(
+        item.posted_at, hours=hours, now=now
+    ):
+        evidence.reasons_rejected.append("posting_stale")
+        evidence.posting_date = f"stale:{item.posted_at.isoformat()}"
+    elif item.posted_at is not None:
+        evidence.posting_date = item.posted_at.isoformat()
     else:
-        evidence.posting_date = item.posted_at.isoformat() if item.posted_at else "unavailable"
+        evidence.posting_date = "unverified"
 
-    if not applicant_count_ok(item.applicant_count, linkedin_source=linkedin):
+    if item.applicant_count is None and not linkedin:
+        evidence.applicant_count = "unavailable"
+    elif not applicant_count_ok(item.applicant_count, linkedin_source=linkedin):
         evidence.reasons_rejected.append("applicant_count_fail")
         evidence.applicant_count = (
             f"unavailable_or_too_high:{item.applicant_count}"
@@ -270,11 +281,11 @@ def _merge_prefer_authoritative(a: DiscoveredJob, b: DiscoveredJob) -> Discovere
 
 
 def rank_qualified(jobs: list[QualifiedJob], *, limit: int = 10) -> list[QualifiedJob]:
-    """Recency first, then fit score, then lowest applicants, then soft match strength."""
+    """Rank by profile fit, with recency and applicant count as tie-breakers."""
 
     def sort_key(q: QualifiedJob) -> tuple:
         posted = q.job.posted_at or datetime.min.replace(tzinfo=UTC)
         applicants = q.job.applicant_count if q.job.applicant_count is not None else 10**9
-        return (-posted.timestamp(), -q.fit_score_10, applicants)
+        return (-q.fit_score_10, -posted.timestamp(), applicants)
 
     return sorted(jobs, key=sort_key)[:limit]

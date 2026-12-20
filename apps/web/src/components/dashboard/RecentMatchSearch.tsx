@@ -38,7 +38,16 @@ const INITIAL_REGION_ARRANGEMENTS: RegionWorkArrangements = {
 
 const columns: Column<RecentJobMatch>[] = [
   { key: "rank", header: "#", render: (row) => row.rank },
-  { key: "role", header: "Role", render: (row) => row.role },
+  {
+    key: "role",
+    header: "Role",
+    render: (row) =>
+      row.job_link ? (
+        <a href={row.job_link} target="_blank" rel="noreferrer" className="underline">
+          {row.role}
+        </a>
+      ) : row.role,
+  },
   { key: "company", header: "Company", render: (row) => row.company },
   { key: "location", header: "Location", render: (row) => row.location || "—" },
   {
@@ -55,7 +64,17 @@ const columns: Column<RecentJobMatch>[] = [
   {
     key: "fit",
     header: "Fit Score",
-    render: (row) => row.fit_score.toFixed(1),
+    render: (row) => (
+      <details>
+        <summary className="cursor-pointer">{row.fit_score.toFixed(1)}/10</summary>
+        <div className="mt-1 min-w-48 text-xs">
+          <div>Skills: {Math.round((row.skill_match ?? 0) * 100)}%</div>
+          <div>Experience: {Math.round((row.experience_match ?? 0) * 100)}%</div>
+          {row.fit_strengths?.length ? <div className="mt-1">Matches: {row.fit_strengths.join(", ")}</div> : null}
+          {row.fit_gaps?.length ? <div className="mt-1">Gaps: {row.fit_gaps.join(", ")}</div> : null}
+        </div>
+      </details>
+    ),
   },
   {
     key: "apply",
@@ -72,7 +91,7 @@ const columns: Column<RecentJobMatch>[] = [
 ];
 
 function formatPosted(value: string): string {
-  if (!value) return "";
+  if (!value) return "Date unverified";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString(undefined, {
@@ -93,6 +112,23 @@ export function RecentMatchSearch() {
   const [rows, setRows] = useState<RecentJobMatch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [networking, setNetworking] = useState<
+    Record<string, {
+      recommended_contacts: Record<string, {
+        name?: string;
+        title?: string;
+        linkedin_url?: string;
+        relevance_score?: number;
+        why_selected?: string;
+        evidence?: Record<string, unknown>;
+        search_url?: string;
+        search_terms?: string;
+      } | null>;
+    }>
+  >({});
+  const [networkingPending, setNetworkingPending] = useState<string | null>(null);
+  const [networkingError, setNetworkingError] = useState<string | null>(null);
+  const [networkingBatch, setNetworkingBatch] = useState<string | null>(null);
 
   function toggleRegion(region: JobRegion) {
     setRegions((current) =>
@@ -133,6 +169,8 @@ export function RecentMatchSearch() {
         regionWorkArrangements,
       );
       setRows(matches);
+      setNetworking({});
+      setNetworkingError(null);
     } catch (err) {
       setRows(null);
       setError(
@@ -145,6 +183,49 @@ export function RecentMatchSearch() {
     } finally {
       setPending(false);
     }
+  }
+
+  async function findContacts(row: RecentJobMatch) {
+    if (!row.job_id) return;
+    setNetworkingPending(row.job_id);
+    setNetworkingError(null);
+    try {
+      const result = await endpoints.researchJobNetwork(row.job_id);
+      setNetworking((current) => ({ ...current, [row.job_id!]: result }));
+    } catch (err) {
+      setNetworkingError(
+        err instanceof Error ? err.message : "LinkedIn contact research failed",
+      );
+    } finally {
+      setNetworkingPending(null);
+    }
+  }
+
+  async function findAllContacts() {
+    const matches = (rows ?? []).filter((row) => row.job_id);
+    if (!matches.length) return;
+    setNetworkingBatch(`0/${matches.length}`);
+    setNetworkingError(null);
+    let completed = 0;
+    const failures: string[] = [];
+    for (let offset = 0; offset < matches.length; offset += 3) {
+      const batch = matches.slice(offset, offset + 3);
+      await Promise.all(
+        batch.map(async (row) => {
+          try {
+            const result = await endpoints.researchJobNetwork(row.job_id!);
+            setNetworking((current) => ({ ...current, [row.job_id!]: result }));
+          } catch {
+            failures.push(`${row.company}: research failed`);
+          } finally {
+            completed += 1;
+            setNetworkingBatch(`${completed}/${matches.length}`);
+          }
+        }),
+      );
+    }
+    setNetworkingError(failures.length ? failures.join("; ") : null);
+    setNetworkingBatch(null);
   }
 
   return (
@@ -269,8 +350,89 @@ export function RecentMatchSearch() {
             rows={rows}
             rowKey={(row) => `${row.rank}-${row.apply_link}`}
             emptyTitle="No matching jobs"
-            emptyDescription="No LinkedIn jobs met every filter, including a verified applicant count below 100 and a resume-fit score of at least 8/10. Try a wider date window."
+            emptyDescription="No jobs from the connected sources met the location, language, entry-level, and profile-fit requirements. Add profile details or widen the date window to improve coverage."
           />
+          {rows.length > 0 ? (
+            <section className="mt-5 space-y-3" aria-label="Networking research">
+              <h3 className="text-sm font-semibold">People to connect with at these companies</h3>
+              <p className="text-xs text-[var(--muted)]">
+                Search LinkedIn for a hiring manager, technical recruiter, and engineering peer
+                for each matched opening. Confirm role ownership before reaching out.
+              </p>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void findAllContacts()}
+                disabled={networkingBatch !== null}
+              >
+                {networkingBatch
+                  ? `Researching contacts ${networkingBatch}…`
+                  : `Find contacts for all ${rows.length} matches`}
+              </button>
+              {rows.map((row) => {
+                const result = row.job_id ? networking[row.job_id] : undefined;
+                const contacts = result?.recommended_contacts;
+                return (
+                  <article key={`network-${row.rank}`} className="rounded-md border border-[var(--border)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-medium">{row.company} · {row.role}</div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => void findContacts(row)}
+                        disabled={!row.job_id || networkingPending === row.job_id || networkingBatch !== null}
+                      >
+                        {networkingPending === row.job_id ? "Searching LinkedIn…" : "Find 3 contacts"}
+                      </button>
+                    </div>
+                    {contacts ? (
+                      <div className="mt-3 grid gap-2 md:grid-cols-3">
+                        {([
+                          ["hiring_manager", "Hiring manager"],
+                          ["technical_recruiter", "Technical recruiter"],
+                          ["engineering_peer", "Engineering peer"],
+                        ] as const).map(([key, label]) => {
+                          const person = contacts[key];
+                          return (
+                            <div key={key} className="rounded border border-[var(--border)] p-2 text-sm">
+                              <div className="font-medium">{label}</div>
+                              {person?.name && person.linkedin_url ? (
+                                <>
+                                  <a className="underline" href={person.linkedin_url} target="_blank" rel="noreferrer">
+                                    {person.name}
+                                  </a>
+                                  <div className="text-xs text-[var(--muted)]">{person.title}</div>
+                                  <div className="mt-1 text-xs">
+                                    Relevance score: {Math.round((person.relevance_score ?? 0) * 100)}%
+                                  </div>
+                                  {typeof person.evidence?.current_company === "string" ? (
+                                    <div className="mt-1 text-xs">
+                                      Current company: {person.evidence.current_company}
+                                    </div>
+                                  ) : null}
+                                  <div className="mt-1 text-xs text-[var(--muted)]">{person.why_selected}</div>
+                                </>
+                              ) : (
+                                <p className="mt-1 text-xs text-[var(--muted)]">
+                                  No confident profile match returned.
+                                  {person?.search_url ? (
+                                    <a className="ml-1 underline" href={person.search_url} target="_blank" rel="noreferrer">
+                                      Search LinkedIn
+                                    </a>
+                                  ) : null}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })}
+              {networkingError ? <p role="alert" className="text-sm text-red-700">{networkingError}</p> : null}
+            </section>
+          ) : null}
         </div>
       ) : null}
     </div>
