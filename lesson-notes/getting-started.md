@@ -1,12 +1,12 @@
 Create a virtual environment folder:
 
-python -m venv .venv
+python -m venv .role-craft-venv
 
 Activate the virtual environment:
 
 PowerShell:
 
-.venv\Scripts\Activate.ps1
+.role-craft-venv\Scripts\Activate.ps1
 
 wsl --install
 
@@ -15,6 +15,8 @@ wsl --install
 Docker Compose builds the required container images and starts the services defined in `compose.yaml` or `docker-compose.yml`. The `--build` option tells Docker Compose to build the images before starting the services.
 
 ### Linux
+
+Run the command from the project root directory, `role-craft` (the directory containing `docker-compose.yml`).
 
 ```bash
 docker compose up --build
