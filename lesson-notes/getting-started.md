@@ -1,6 +1,8 @@
 Create a virtual environment folder:
 
-python -m venv .role-craft-venv
+python -m venv .role_craft_venv
+
+Underscores are preferable when naming virtual environment folders because they allow you to select the entire folder name at once by double-clicking it in most terminals and text editors.
 
 Activate the virtual environment:
 
